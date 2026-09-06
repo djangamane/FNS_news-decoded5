@@ -1,6 +1,6 @@
 const express = require("express");
 const rateLimit = require("express-rate-limit");
-const { decodeArticle } = require("../geminiService");
+const { decodeArticle } = require("../analysisService");
 
 const router = express.Router();
 
@@ -33,7 +33,7 @@ router.post("/", decodeLimiter, async (req, res) => {
     const analysis = await decodeArticle(text);
     res.json(analysis);
   } catch (error) {
-    console.error("Error decoding article with Gemini API:", error);
+    console.error("Error decoding article:", error);
     res.status(502).json({
       error: "Failed to get a valid analysis from the AI agent.",
     });

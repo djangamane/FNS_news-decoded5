@@ -1,5 +1,30 @@
 const { GoogleGenAI, Type } = require("@google/genai");
 
+// Provider is chosen by which key is present, OpenRouter first. Gemini stays
+// as a fallback, but its free tier is currently returning 429
+// RESOURCE_EXHAUSTED, which is what prompted the move.
+const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
+
+// Only free models advertising BOTH response_format and structured_outputs.
+// Models offering response_format alone accept a schema and then ignore it.
+const DEFAULT_MODELS = [
+  "z-ai/glm-5.2:free",
+  "nvidia/nemotron-3-super-120b-a12b:free",
+  "dots-studio/dots-3-note-preview:free",
+  "openrouter/free",
+];
+
+// An env var that is set but empty must not override the default.
+const OPENROUTER_MODELS = (process.env.OPENROUTER_MODEL || "")
+  .split(",")
+  .map((m) => m.trim())
+  .filter(Boolean);
+
+const models = () =>
+  OPENROUTER_MODELS.length ? OPENROUTER_MODELS : DEFAULT_MODELS;
+
+const useOpenRouter = () => Boolean(process.env.OPENROUTER_API_KEY);
+
 // The API key stays on the server. It must never be exposed to the browser via
 // a VITE_-prefixed variable, because Vite inlines those into the client bundle.
 //
@@ -10,7 +35,7 @@ let aiClient = null;
 
 function getClient() {
   if (!process.env.GEMINI_API_KEY) {
-    throw new Error("GEMINI_API_KEY environment variable is not set");
+    throw new Error("No model provider configured: set OPENROUTER_API_KEY or GEMINI_API_KEY");
   }
   if (!aiClient) {
     aiClient = new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY });
@@ -18,7 +43,7 @@ function getClient() {
   return aiClient;
 }
 
-const MODEL = "gemini-3.6-flash";
+const GEMINI_MODEL = "gemini-3.6-flash";
 
 // The API answers spikes in demand with 503, and quota pressure with 429.
 // Both clear on their own, so a decode should wait rather than fail the
@@ -34,7 +59,7 @@ async function withRetry(label, run) {
 
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     try {
-      return await run();
+      return await run(attempt);
     } catch (error) {
       lastError = error;
       const transient = TRANSIENT_PATTERN.test(String(error?.message ?? error));
@@ -98,10 +123,117 @@ const TRANSLATION_SYSTEM_INSTRUCTION = `You are an AI critic named 'Keisha'. You
     Do not simply replace words. Instead, rewrite the article to expose its underlying meaning, dismantling its euphemisms and directly confronting the white supremacist logic it conceals. Your tone should be that of a powerful, incisive political commentator revealing the truth behind the headlines.
     The output must be ONLY the full, rewritten article in this critical style.`;
 
+/** Parse a model reply, tolerating a markdown fence or surrounding prose. */
+function parseJsonReply(content, model) {
+  let text = (content || "").trim();
+
+  if (text.startsWith("```")) {
+    text = text.replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "").trim();
+  }
+
+  try {
+    return JSON.parse(text);
+  } catch {
+    const match = text.match(/\{[\s\S]*\}/);
+    if (match) {
+      try {
+        return JSON.parse(match[0]);
+      } catch {
+        /* fall through */
+      }
+    }
+  }
+
+  // Retryable: another model in the rotation may manage it.
+  throw new Error(`503 ${model} did not return JSON`);
+}
+
+async function callOpenRouter({ system, user, schema, attempt }) {
+  const list = models();
+  const model = list[attempt % list.length];
+
+  const body = {
+    model,
+    messages: [
+      { role: "system", content: system },
+      { role: "user", content: user },
+    ],
+  };
+
+  if (schema) {
+    body.response_format = {
+      type: "json_schema",
+      json_schema: {
+        name: "analysis",
+        strict: true,
+        schema,
+      },
+    };
+  }
+
+  const response = await fetch(OPENROUTER_URL, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      "Content-Type": "application/json",
+      "HTTP-Referer": "https://fnsnews.talk2keisha.com",
+      "X-Title": "Fragile News Source",
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (!response.ok) {
+    throw new Error(`${response.status} ${(await response.text()).slice(0, 200)}`);
+  }
+
+  const payload = await response.json();
+  const message = payload?.choices?.[0]?.message ?? {};
+  const content = message.content || message.reasoning || "";
+
+  if (!content.trim()) {
+    throw new Error(`503 ${model} returned empty content`);
+  }
+
+  return schema ? parseJsonReply(content, model) : content.trim();
+}
+
+const OPENROUTER_ANALYSIS_SCHEMA = {
+  type: "object",
+  properties: {
+    score: { type: "integer" },
+    detected_terms: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: {
+          term: { type: "string" },
+          explanation: { type: "string" },
+        },
+        required: ["term", "explanation"],
+        additionalProperties: false,
+      },
+    },
+    analysis_summary: { type: "string" },
+  },
+  required: ["score", "detected_terms", "analysis_summary"],
+  additionalProperties: false,
+};
+
 async function analyseArticle(text) {
+  if (useOpenRouter()) {
+    return withRetry("analyseArticle", (attempt) =>
+      callOpenRouter({
+        system: ANALYSIS_SYSTEM_INSTRUCTION,
+        user: text,
+        schema: OPENROUTER_ANALYSIS_SCHEMA,
+        attempt,
+      }),
+    );
+  }
+
   const response = await withRetry("analyseArticle", () =>
     getClient().models.generateContent({
-      model: MODEL,
+      model: GEMINI_MODEL,
       contents: text,
       config: {
         systemInstruction: ANALYSIS_SYSTEM_INSTRUCTION,
@@ -114,9 +246,19 @@ async function analyseArticle(text) {
 }
 
 async function translateArticle(text) {
+  if (useOpenRouter()) {
+    return withRetry("translateArticle", (attempt) =>
+      callOpenRouter({
+        system: TRANSLATION_SYSTEM_INSTRUCTION,
+        user: text,
+        attempt,
+      }),
+    );
+  }
+
   const response = await withRetry("translateArticle", () =>
     getClient().models.generateContent({
-      model: MODEL,
+      model: GEMINI_MODEL,
       contents: text,
       config: {
         systemInstruction: TRANSLATION_SYSTEM_INSTRUCTION,

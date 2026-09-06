@@ -6,7 +6,7 @@ const {
   getNewsletterDrafts,
 } = require("../dbService");
 const { buildSitemapXml, buildRssXml } = require("../utils/blogFeeds");
-const { decodeArticle } = require("../geminiService");
+const { decodeArticle } = require("../analysisService");
 
 const router = express.Router();
 
