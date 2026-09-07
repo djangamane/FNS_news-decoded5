@@ -10,9 +10,15 @@ const OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions";
 const DEFAULT_MODELS = [
   "z-ai/glm-5.2:free",
   "nvidia/nemotron-3-super-120b-a12b:free",
-  "dots-studio/dots-3-note-preview:free",
   "openrouter/free",
+  // Last: observed returning non-JSON in production despite advertising
+  // structured_outputs.
+  "dots-studio/dots-3-note-preview:free",
 ];
+
+// Requests start at rotating offsets so the first model does not take every
+// first call, which is how a single free tier gets rate-limited.
+let requestCounter = 0;
 
 // An env var that is set but empty must not override the default.
 const OPENROUTER_MODELS = (process.env.OPENROUTER_MODEL || "")
@@ -49,7 +55,8 @@ const GEMINI_MODEL = "gemini-3.6-flash";
 // Both clear on their own, so a decode should wait rather than fail the
 // request: without this the whole call fails on the first busy moment.
 const TRANSIENT_PATTERN = /\b(503|UNAVAILABLE|429|RESOURCE_EXHAUSTED|overloaded)\b/i;
-const MAX_ATTEMPTS = 3;
+// One attempt per model, so the rotation actually reaches the last entry.
+const MAX_ATTEMPTS = 4;
 const BASE_BACKOFF_MS = 1500;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -148,9 +155,9 @@ function parseJsonReply(content, model) {
   throw new Error(`503 ${model} did not return JSON`);
 }
 
-async function callOpenRouter({ system, user, schema, attempt }) {
+async function callOpenRouter({ system, user, schema, attempt, offset = 0 }) {
   const list = models();
-  const model = list[attempt % list.length];
+  const model = list[(offset + attempt) % list.length];
 
   const body = {
     model,
@@ -221,12 +228,14 @@ const OPENROUTER_ANALYSIS_SCHEMA = {
 
 async function analyseArticle(text) {
   if (useOpenRouter()) {
+    const offset = requestCounter++;
     return withRetry("analyseArticle", (attempt) =>
       callOpenRouter({
         system: ANALYSIS_SYSTEM_INSTRUCTION,
         user: text,
         schema: OPENROUTER_ANALYSIS_SCHEMA,
         attempt,
+        offset,
       }),
     );
   }
@@ -247,11 +256,13 @@ async function analyseArticle(text) {
 
 async function translateArticle(text) {
   if (useOpenRouter()) {
+    const offset = requestCounter++;
     return withRetry("translateArticle", (attempt) =>
       callOpenRouter({
         system: TRANSLATION_SYSTEM_INSTRUCTION,
         user: text,
         attempt,
+        offset,
       }),
     );
   }

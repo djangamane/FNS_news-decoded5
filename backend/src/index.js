@@ -9,6 +9,10 @@ const decodeRoutes = require("./routes/decode");
 
 const app = express();
 
+// Render terminates TLS at its proxy, so without this express-rate-limit sees
+// one client address for every request and cannot limit per IP at all.
+app.set("trust proxy", 1);
+
 // Security middleware
 app.use(helmet());
 
