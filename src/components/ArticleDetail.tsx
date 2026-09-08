@@ -1,12 +1,21 @@
 import React, { useState, useEffect } from "react";
 import { Article, ArticleAnalysis } from "../types";
-import { decodeArticle, newsService } from "../services";
+import { decodeArticle } from "../services";
 import AnalysisCard from "./AnalysisCard";
 
 interface ArticleDetailProps {
   article: Article;
   onBack: () => void;
 }
+
+// Analyses decoded during this browser session, keyed by article id. Stories
+// the feed has not analysed yet arrive with no `analysis`, so without this a
+// reader who opens a story, goes back, and opens it again spends a second
+// OpenRouter call on text that has not changed.
+const sessionAnalyses = new Map<number, ArticleAnalysis>();
+
+const cachedAnalysis = (article: Article): ArticleAnalysis | null =>
+  article.analysis ?? sessionAnalyses.get(article.id) ?? null;
 
 const BackIcon = () => (
   <svg
@@ -26,29 +35,55 @@ const BackIcon = () => (
 );
 
 const ArticleDetail: React.FC<ArticleDetailProps> = ({ article, onBack }) => {
-  const [analysis, setAnalysis] = useState<ArticleAnalysis | null>(null);
-  const [isDecoding, setIsDecoding] = useState<boolean>(true);
+  // Seeded from the cache so an already-analysed story renders its analysis on
+  // the first paint, with no decoding skeleton and no request.
+  const [analysis, setAnalysis] = useState<ArticleAnalysis | null>(() =>
+    cachedAnalysis(article),
+  );
+  const [isDecoding, setIsDecoding] = useState<boolean>(
+    () => cachedAnalysis(article) === null,
+  );
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const getAnalysis = async () => {
-      setIsDecoding(true);
+    const cached = cachedAnalysis(article);
+    if (cached) {
+      setAnalysis(cached);
+      setIsDecoding(false);
       setError(null);
+      return;
+    }
+
+    // The component is reused when the reader picks a different story, so a
+    // decode still in flight must not write its result over the new one.
+    let cancelled = false;
+    setAnalysis(null);
+    setIsDecoding(true);
+    setError(null);
+
+    const getAnalysis = async () => {
       try {
         const result = await decodeArticle(article.fullText);
+        if (cancelled) return;
+        sessionAnalyses.set(article.id, result);
         setAnalysis(result);
       } catch (err) {
+        if (cancelled) return;
         setError(
           "The AI agent failed to decode the article. Please try again.",
         );
         console.error(err);
       } finally {
-        setIsDecoding(false);
+        if (!cancelled) setIsDecoding(false);
       }
     };
 
     getAnalysis();
-  }, [article.id, article.fullText]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [article, article.id, article.fullText]);
 
   const DecoderLoadingState = () => (
     <div className="space-y-6">
@@ -72,8 +107,6 @@ const ArticleDetail: React.FC<ArticleDetailProps> = ({ article, onBack }) => {
       </div>
     </div>
   );
-
-  console.log("fullText:", article.fullText);
 
   return (
     <div className="animate-fade-in-cyber">
