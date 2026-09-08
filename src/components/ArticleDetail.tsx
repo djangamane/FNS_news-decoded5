@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { Article, ArticleAnalysis } from "../types";
-import { decodeArticle } from "../services";
+import { decodeArticle, newsService } from "../services";
 import AnalysisCard from "./AnalysisCard";
 
 interface ArticleDetailProps {
@@ -64,8 +64,20 @@ const ArticleDetail: React.FC<ArticleDetailProps> = ({ article, onBack }) => {
     const getAnalysis = async () => {
       try {
         const result = await decodeArticle(article.fullText);
-        if (cancelled) return;
         sessionAnalyses.set(article.id, result);
+
+        // Write it back so the next reader, in any browser, does not pay for
+        // this decode again. Deliberately not awaited and never fatal: the
+        // analysis is already in hand, and if the table rejects the write the
+        // reader should still see it. Note this also overwrites the stored
+        // bias_severity with this decode's score, the same way /admin does.
+        void newsService
+          .updateArticleAnalysis(article, result)
+          .catch((err) => {
+            console.error("Could not persist the analysis:", err);
+          });
+
+        if (cancelled) return;
         setAnalysis(result);
       } catch (err) {
         if (cancelled) return;
