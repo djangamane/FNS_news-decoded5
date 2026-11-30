@@ -15,3 +15,14 @@ export async function fetchPublicationFeed(url, fetchImpl = fetch) {
   }
   return body.entries;
 }
+
+// Keep reviewed editions and their URLs intact; add only unrepresented daily issues.
+export function mergePublicationPosts(published, entries) {
+  const represented = new Set(published.map(p => p.sourceId || p.id));
+  const additions = entries.filter(e => !represented.has(e.id)).map(e => ({
+    id: e.id, sourceId: e.id, title: e.title, content: e.newsletter,
+    publishedAt: e.publishedAt, relatedArticles: e.relatedArticles,
+  }));
+  return [...published, ...additions].sort((a, b) =>
+    Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+}

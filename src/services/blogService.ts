@@ -1,7 +1,7 @@
 import { BlogEntry, BlogPost } from "../types";
 import { supabase } from "./supabaseClient";
 import { extractSourceIdFromSlug, withBlogSlug } from "../utils/blog";
-import { fetchPublicationFeed } from "./publicationFeed.mjs";
+import { fetchPublicationFeed, mergePublicationPosts } from "./publicationFeed.mjs";
 
 const DEFAULT_NEWSLETTER_URL =
   "https://docs.google.com/spreadsheets/d/1CDALlD2V_Rm_cSaabZCEVIa2LMpV48IsOXrdFQ8lR5E/export?format=csv";
@@ -387,11 +387,12 @@ export const fetchPublishedBlogPosts = async (): Promise<BlogPost[]> => {
     throw new Error("Unable to load published blog posts.");
   }
 
-  if (!data) {
-    return [];
-  }
+  const published = (data || []).map(mapBlogPost);
+  if (!BLOG_API_URL) return published;
 
-  return data.map(mapBlogPost);
+  const entries = await fetchPublicationFeed(BLOG_API_URL);
+  recordFeedStatus("backend", entries);
+  return mergePublicationPosts(published, entries).map(withBlogSlug);
 };
 
 interface UpsertBlogPayload {

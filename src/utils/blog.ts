@@ -99,6 +99,7 @@ export const formatBlogPublishedDate = (
   }
 
   return new Intl.DateTimeFormat(locale, {
+    timeZone: "UTC",
     year: "numeric",
     month: "long",
     day: "numeric",

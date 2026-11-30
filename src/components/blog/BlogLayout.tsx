@@ -11,7 +11,7 @@ import Header from "../Header";
 import Footer from "../Footer";
 import LoadingSpinner from "../LoadingSpinner";
 import { BlogPost } from "../../types";
-import { fetchPublishedBlogPosts } from "../../services/blogService";
+import { fetchPublishedBlogPosts, getBlogFeedStatus, BlogFeedStatus } from "../../services/blogService";
 
 interface BlogContextValue {
   posts: BlogPost[];
@@ -32,6 +32,7 @@ export const useBlogContext = (): BlogContextValue => {
 };
 
 const BlogLayout: React.FC = () => {
+  const [feedStatus, setFeedStatus] = useState<BlogFeedStatus | null>(null);
   const [posts, setPosts] = useState<BlogPost[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
@@ -49,6 +50,7 @@ const BlogLayout: React.FC = () => {
       try {
         const blogPosts = await fetchPublishedBlogPosts();
         setPosts(blogPosts);
+        setFeedStatus(getBlogFeedStatus());
       } catch (err) {
         console.error("Unable to load published blog posts:", err);
         setError(
@@ -118,6 +120,11 @@ const BlogLayout: React.FC = () => {
               <span>Back to home</span>
             </Link>
           </div>
+          {feedStatus?.isStale && !error && (
+            <p role="status" className="mb-6 border border-amber-500/50 bg-black/80 p-4 text-amber-200">
+              Newsletter updates are delayed. The latest daily issue is {feedStatus.staleDays} days old.
+            </p>
+          )}
           {showInitialSpinner ? (
             <div className="flex justify-center items-center h-64">
               <LoadingSpinner message="Loading Ethical AI briefings..." />
