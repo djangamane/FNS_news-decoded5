@@ -1,6 +1,7 @@
 import { BlogEntry, BlogPost } from "../types";
 import { supabase } from "./supabaseClient";
 import { extractSourceIdFromSlug, withBlogSlug } from "../utils/blog";
+import { fetchPublicationFeed } from "./publicationFeed.mjs";
 
 const DEFAULT_NEWSLETTER_URL =
   "https://docs.google.com/spreadsheets/d/1CDALlD2V_Rm_cSaabZCEVIa2LMpV48IsOXrdFQ8lR5E/export?format=csv";
@@ -9,6 +10,8 @@ const BLOG_NEWSLETTER_URL =
   import.meta.env.VITE_BLOG_NEWSLETTER_URL || DEFAULT_NEWSLETTER_URL;
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:3002";
+// Independent publication endpoint: migrating the feed must not repoint decode/article routes.
+const BLOG_API_URL = import.meta.env.VITE_BLOG_API_URL;
 
 // Days after which the newsletter feed is treated as broken rather than quiet.
 // The Google Sheet silently stopped updating on 2025-06-04 and went unnoticed
@@ -302,19 +305,27 @@ export const fetchBlogEntries = async (
   let source: "backend" | "sheet" = "backend";
 
   try {
-    const response = await fetch(`${BACKEND_URL}/api/blog`);
-    if (response.ok) {
-      const payload = await response.json();
-      if (Array.isArray(payload?.entries) && payload.entries.length > 0) {
-        entries = payload.entries as BlogEntry[];
-        source = payload.source === "sheet" ? "sheet" : "backend";
+    if (BLOG_API_URL) {
+      entries = await fetchPublicationFeed(BLOG_API_URL);
+    } else {
+      const response = await fetch(`${BACKEND_URL}/api/blog`);
+      if (response.ok) {
+        const payload = await response.json();
+        if (Array.isArray(payload?.entries) && payload.entries.length > 0) {
+          entries = payload.entries as BlogEntry[];
+          source = payload.source === "sheet" ? "sheet" : "backend";
+        }
       }
     }
   } catch (error) {
+    if (BLOG_API_URL) throw new Error("The configured newsletter feed is unavailable or invalid.");
     console.warn("Backend newsletter feed unavailable, falling back to the sheet:", error);
   }
 
   if (!entries) {
+    // An explicitly configured migration endpoint must fail visibly, never fall
+    // back to the historical Sheet and imply publication succeeded.
+    if (BLOG_API_URL) throw new Error("The configured newsletter feed is unavailable or empty.");
     const csvUrl = normaliseSpreadsheetUrl(BLOG_NEWSLETTER_URL);
 
     const response = await fetch(csvUrl);
