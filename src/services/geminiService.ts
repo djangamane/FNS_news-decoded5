@@ -3,7 +3,10 @@ import { ArticleAnalysis } from "../types";
 // The Gemini API key lives on the backend only. Anything prefixed with VITE_ is
 // inlined into the client bundle at build time and is readable by any visitor,
 // so the model is never called directly from the browser.
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || "http://localhost:3002";
+// Decoding is served by this same deployment (api/decode.js). It no longer
+// depends on the separate Render service, which is suspended. Set
+// VITE_DECODE_URL only to point decoding somewhere else again.
+const DECODE_URL = import.meta.env.VITE_DECODE_URL || "/api/decode";
 
 /**
  * Performs a full analysis and translation of an article via the backend.
@@ -14,7 +17,7 @@ export const decodeArticle = async (
   articleText: string,
 ): Promise<ArticleAnalysis> => {
   try {
-    const response = await fetch(`${BACKEND_URL}/api/decode`, {
+    const response = await fetch(DECODE_URL, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text: articleText }),

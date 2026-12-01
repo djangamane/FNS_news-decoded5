@@ -1,4 +1,10 @@
 {
+  "functions": {
+    "api/decode.js": {
+      "maxDuration": 300,
+      "memory": 1024
+    }
+  },
   "rewrites": [
     {
       "source": "/(.*)",

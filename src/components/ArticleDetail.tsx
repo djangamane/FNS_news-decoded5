@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { Article, ArticleAnalysis } from "../types";
 import { decodeArticle } from "../services";
 import AnalysisCard from "./AnalysisCard";
+import { validArticleAnalysis } from "../services/analysisValidation.mjs";
 
 interface ArticleDetailProps {
   article: Article;
@@ -15,7 +16,7 @@ interface ArticleDetailProps {
 const sessionAnalyses = new Map<number, ArticleAnalysis>();
 
 const cachedAnalysis = (article: Article): ArticleAnalysis | null =>
-  article.analysis ?? sessionAnalyses.get(article.id) ?? null;
+  validArticleAnalysis(article.analysis) ? article.analysis : sessionAnalyses.get(article.id) ?? null;
 
 const BackIcon = () => (
   <svg
@@ -65,6 +66,7 @@ const ArticleDetail: React.FC<ArticleDetailProps> = ({ article, onBack }) => {
       try {
         const result = await decodeArticle(article.fullText);
         if (cancelled) return;
+        if (!validArticleAnalysis(result)) throw new Error("Invalid decoder response");
         sessionAnalyses.set(article.id, result);
         setAnalysis(result);
       } catch (err) {
