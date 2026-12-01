@@ -38,7 +38,43 @@ const MAX_TEXT_LENGTH = 100_000;
 // Analysis is a small JSON object; a translation can be a full article.
 const MAX_TOKENS = { analysis: 6000, translation: 8000 };
 // Both calls run in parallel, so this must leave room under maxDuration (300 s).
-const CALL_TIMEOUT_MS = 230_000;
+const BUDGET_MS = 270_000;
+const MAX_ATTEMPT_MS = 120_000;
+
+// Detect a well-shaped analysis. A model can return parseable JSON that is
+// still unusable (missing fields, a score sent as text), so this is checked
+// per attempt and a bad reply rotates to the next model instead of failing the
+// whole decode.
+function normaliseAnalysis(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new Error("analysis is not an object");
+  }
+
+  const score = typeof value.score === "string" ? Number(value.score) : value.score;
+  const summary = value.analysis_summary ?? value.analysisSummary;
+  const terms = value.detected_terms ?? value.detectedTerms;
+
+  if (!Number.isFinite(score) || score < 0 || score > 100) {
+    throw new Error(`analysis score unusable (${typeof value.score})`);
+  }
+  if (typeof summary !== "string" || !summary.trim()) {
+    throw new Error("analysis summary missing");
+  }
+  if (!Array.isArray(terms)) throw new Error("detected terms is not a list");
+
+  const cleanTerms = terms.map((item) => {
+    if (!item || typeof item.term !== "string" || typeof item.explanation !== "string") {
+      throw new Error("a detected term is malformed");
+    }
+    return { term: item.term, explanation: item.explanation };
+  });
+
+  return {
+    score,
+    analysisSummary: summary,
+    detectedTerms: cleanTerms,
+  };
+}
 
 // An env var that is set but empty must not override the default.
 const configuredModels = (process.env.OPENROUTER_MODEL || "")
@@ -106,7 +142,7 @@ function parseJsonReply(content) {
   throw new Error("model did not return JSON");
 }
 
-async function callModel({ system, user, schema, spec, kind }) {
+async function callModel({ system, user, schema, spec, kind, timeoutMs }) {
   const body = {
     model: spec.id,
     messages: [
@@ -129,7 +165,7 @@ async function callModel({ system, user, schema, spec, kind }) {
 
   const response = await fetch(OPENROUTER_URL, {
     method: "POST",
-    signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
     headers: {
       Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
       "Content-Type": "application/json",
@@ -166,11 +202,26 @@ async function callWithRotation({ label, system, user, schema, kind }) {
   const list = models();
   const offset = requestCounter++;
   const errors = [];
+  const deadline = Date.now() + BUDGET_MS;
 
   for (let attempt = 0; attempt < list.length; attempt += 1) {
     const spec = list[(offset + attempt) % list.length];
+    const remaining = deadline - Date.now();
+    if (remaining < 15_000) {
+      errors.push(`${spec.id}: skipped, out of time`);
+      break;
+    }
+
     try {
-      const value = await callModel({ system, user, schema, spec, kind });
+      const raw = await callModel({
+        system,
+        user,
+        schema,
+        spec,
+        kind,
+        timeoutMs: Math.min(MAX_ATTEMPT_MS, remaining),
+      });
+      const value = schema ? normaliseAnalysis(raw) : raw;
       return { value, model: spec.id };
     } catch (error) {
       const message = String(error?.message ?? error);
@@ -183,26 +234,6 @@ async function callWithRotation({ label, system, user, schema, kind }) {
   }
 
   throw new Error(`${label} failed on every model — ${errors.join(" | ")}`);
-}
-
-function isUsableAnalysis(value) {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    Number.isFinite(value.score) &&
-    value.score >= 0 &&
-    value.score <= 100 &&
-    typeof value.analysis_summary === "string" &&
-    value.analysis_summary.trim().length > 0 &&
-    Array.isArray(value.detected_terms) &&
-    value.detected_terms.every(
-      (item) =>
-        item &&
-        typeof item.term === "string" &&
-        typeof item.explanation === "string",
-    )
-  );
 }
 
 export default async function handler(req, res) {
@@ -258,14 +289,10 @@ export default async function handler(req, res) {
       }),
     ]);
 
-    if (!isUsableAnalysis(analysis.value)) {
-      throw new Error("analysis returned an unusable structure");
-    }
-
     return res.status(200).json({
       score: analysis.value.score,
-      analysisSummary: analysis.value.analysis_summary,
-      detectedTerms: analysis.value.detected_terms,
+      analysisSummary: analysis.value.analysisSummary,
+      detectedTerms: analysis.value.detectedTerms,
       keishaTranslation: translation.value,
       model: analysis.model,
       translationModel: translation.model,
