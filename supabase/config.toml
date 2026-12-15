@@ -1,0 +1,5 @@
+project_id = "fns-publication"
+
+[functions.fns-publication]
+verify_jwt = false
+# Public GET; POST authenticates BLOG_INGEST_API_KEY inside the handler.
